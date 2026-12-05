@@ -1,5 +1,5 @@
 /**
- * Client for the GeoAlert FastAPI backend (app/api/v1/endpoints/risk.py).
+ * Client for the GeoAlert FastAPI backend (app/api/v1/endpoints/risk.py & gis.py).
  *
  * Base URL comes from REACT_APP_API_BASE_URL (CRA bakes it in at build time).
  * The backend's CORS_ORIGINS must include this app's origin -- its default,
@@ -44,6 +44,67 @@ export async function predictRisk(input, { signal, timeoutMs = DEFAULT_TIMEOUT_M
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
+      signal: controller.signal,
+    })
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      const detail = typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`
+      throw new ApiError(detail, res.status)
+    }
+    return await res.json()
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+/**
+ * GET /gis/layers?layer=...&limit=...
+ *
+ * @param {'landslides_polygons'|'landslides_points'|'geology'} layer
+ * @param {{limit?: number, signal?: AbortSignal, timeoutMs?: number}} [options]
+ * @returns {Promise<{type:'FeatureCollection', layer:string, count:number, features:Array}>}
+ */
+export async function fetchGisLayer(
+  layer,
+  { limit = 500, signal, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
+) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort)
+
+  try {
+    const params = new URLSearchParams({ layer, limit: String(limit) })
+    const res = await fetch(`${API_BASE_URL}/gis/layers?${params.toString()}`, {
+      method: 'GET',
+      signal: controller.signal,
+    })
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      const detail = typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`
+      throw new ApiError(detail, res.status)
+    }
+    return await res.json()
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+/**
+ * POST /alerts/dispatch
+ */
+export async function dispatchAlert(payload, { signal, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort)
+
+  try {
+    const res = await fetch(`${API_BASE_URL}/alerts/dispatch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
       signal: controller.signal,
     })
     if (!res.ok) {

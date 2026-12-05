@@ -31,3 +31,8 @@ runs/
 Thumbs.db
 .idea/
 .vscode/
+
+data/gis/susceptibility/
+*.rar
+*.tif
+*.img

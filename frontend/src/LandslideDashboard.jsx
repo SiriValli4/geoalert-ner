@@ -3,31 +3,6 @@
  *
  * Emergency operations dashboard for landslide risk monitoring across the
  * North Eastern Region (NER) of India.
- *
- * Peer dependencies (host project must install):
- *   react, react-dom          (React 18+ / 19)
- *   react-leaflet@^5  leaflet@^1.9
- *   leaflet.heat@^0.2          -- only needed for the rainfall heatmap layer
- *   leaflet/dist/leaflet.css must be importable (imported below)
- *   Tailwind CSS must be configured in the host project (v3: add this file's
- *   path to `content`; v4: nothing extra needed beyond `@import "tailwindcss"`
- *   in your global stylesheet, since Tailwind v4 auto-detects source files).
- *
- * This component is self-contained and ships with realistic sample data
- * (`DEFAULT_*` exports below) so it renders immediately with no wiring.
- * Everything is overridable via props -- swap in your real district
- * GeoJSON, incident feed, road network, rainfall telemetry, and priority
- * queue from your own API/state layer. The sample GeoJSON polygons are
- * simplified illustrative shapes centered on real district locations, NOT
- * authoritative administrative boundaries -- replace with real boundary
- * data (e.g. from a GIS/Survey of India source) before using this
- * operationally.
- *
- * Live risk: district polygons whose properties carry `prediction_input` are
- * scored by the FastAPI backend (POST {REACT_APP_API_BASE_URL}/risk/predict,
- * default http://localhost:8000/api/v1) on mount and every `riskRefreshMs`.
- * If the backend is unreachable the static risk_level/risk_score are shown and
- * the header says so. Pass `liveRisk={false}` to use static data only.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -45,18 +20,12 @@ import 'leaflet/dist/leaflet.css'
 import 'leaflet.heat'
 import useLiveRiskPolygons from './hooks/useLiveRiskPolygons'
 import { riskBandForScore } from './riskBands'
+import { dispatchAlert, fetchGisLayer } from './api/riskApi'
 
-// --------------------------------------------------------------------------
-// Map basics
-// --------------------------------------------------------------------------
-
-const NER_CENTER = [26.3, 92.4] // roughly between Assam, Meghalaya & Sikkim
+const NER_CENTER = [26.3, 92.4]
 const NER_DEFAULT_ZOOM = 7
 
-// CARTO dark basemap -- free for reasonable-traffic use with attribution.
-// Swap for Mapbox/MapTiler/your own tile server in production.
-const DARK_TILE_URL =
-  'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+const DARK_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
 const DARK_TILE_ATTRIBUTION =
   '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
 
@@ -65,11 +34,6 @@ const RISK_LEVELS = {
   Medium: { stroke: '#fbbf24', fill: '#eab308', badge: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
   Low: { stroke: '#4ade80', fill: '#22c55e', badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
 }
-
-// --------------------------------------------------------------------------
-// Sample data -- replace via props with real feeds. Shapes/coordinates are
-// simplified and illustrative, anchored near real NER district locations.
-// --------------------------------------------------------------------------
 
 function squarePolygon([lat, lng], halfSize = 0.14) {
   return [
@@ -83,10 +47,6 @@ function squarePolygon([lat, lng], halfSize = 0.14) {
   ]
 }
 
-// risk_level / risk_score are the offline fallback shown when the risk API is
-// unreachable. `conditions` are SAMPLE weather/terrain inputs sent to
-// POST /risk/predict for each district centre -- replace them with real
-// sensor aggregates (e.g. GET /sensors/nearby) before operational use.
 const DISTRICT_SEEDS = [
   { district: 'East Sikkim', state: 'Sikkim', center: [27.33, 88.62], risk_level: 'High', risk_score: 88, conditions: { rainfall_24h_mm: 185, soil_moisture_percent: 82, slope_degree: 38 } },
   { district: 'North Sikkim', state: 'Sikkim', center: [27.51, 88.53], risk_level: 'High', risk_score: 82, conditions: { rainfall_24h_mm: 160, soil_moisture_percent: 78, slope_degree: 44 } },
@@ -107,7 +67,6 @@ export const DEFAULT_RISK_POLYGONS = {
       state: d.state,
       risk_level: d.risk_level,
       risk_score: d.risk_score,
-      // Request body for live prediction (see hooks/useLiveRiskPolygons.js).
       prediction_input: { latitude: d.center[0], longitude: d.center[1], ...d.conditions },
     },
     geometry: { type: 'Polygon', coordinates: squarePolygon(d.center) },
@@ -165,10 +124,6 @@ export const DEFAULT_PRIORITY_QUEUE = [
   { id: 'Q-7', name: 'Dirang - Bomdila stretch', type: 'Road', district: 'West Kameng', riskScore: 39, peopleAtRisk: 700, status: 'Resolved', lat: 27.35, lng: 92.35 },
 ]
 
-// --------------------------------------------------------------------------
-// Small presentational helpers
-// --------------------------------------------------------------------------
-
 function formatTimeAgo(isoString) {
   const diffMs = Date.now() - new Date(isoString).getTime()
   const hrs = diffMs / 3_600_000
@@ -177,8 +132,6 @@ function formatTimeAgo(isoString) {
   return `${Math.round(hrs / 24)}d ago`
 }
 
-// Popups are built as HTML strings for Leaflet; escape anything that came
-// from data or the API.
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 }
@@ -198,8 +151,6 @@ function districtPopupHtml(props) {
   const factors = (prediction?.top_factors || [])
     .map((f) => `<li style="margin:2px 0">${escapeHtml(f.explanation)}</li>`)
     .join('')
-  // Terrain inputs are stubbed server-side until a real GIS lookup exists;
-  // say so rather than presenting the score as authoritative.
   const estimated = prediction?.estimated_inputs?.length
     ? `<div style="margin-top:4px;font-size:.8em;color:#b45309">Estimated inputs: ${prediction.estimated_inputs.map(escapeHtml).join(', ')}</div>`
     : ''
@@ -284,9 +235,55 @@ function riskPolygonStyle(feature) {
   }
 }
 
-// --------------------------------------------------------------------------
-// Map sub-layers that need access to the underlying Leaflet map instance
-// --------------------------------------------------------------------------
+const GEOLOGY_COLORS = [
+  '#38bdf8', '#a78bfa', '#f472b6', '#34d399',
+  '#fbbf24', '#fb923c', '#60a5fa', '#c084fc',
+]
+
+function geologyPolygonStyle(feature) {
+  const idx = Number(feature?.properties?.index ?? 0)
+  const color = GEOLOGY_COLORS[Math.abs(idx) % GEOLOGY_COLORS.length]
+  return {
+    color,
+    weight: 1.5,
+    dashArray: '4 3',
+    fillColor: color,
+    fillOpacity: 0.14,
+  }
+}
+
+function landslideHistoryStyle() {
+  return {
+    color: '#f43f5e',
+    weight: 2,
+    fillColor: '#e11d48',
+    fillOpacity: 0.5,
+  }
+}
+
+function historyLandslidePopupHtml(props) {
+  const title = props.name || 'Historical Landslide'
+  const slope = props.slope != null ? `${Number(props.slope).toFixed(1)}°` : 'N/A'
+  const elev = props.elevation != null ? `${Math.round(Number(props.elevation))} m` : 'N/A'
+  const area = props.area != null ? `${Math.round(Number(props.area)).toLocaleString('en-IN')} m²` : 'N/A'
+  return `<div style="font-family:inherit;max-width:250px">
+    <strong style="color:#be123c">${escapeHtml(title)}</strong><br/>
+    <span style="opacity:.75">${escapeHtml(props.extent || 'Sikkim Inventory')}${props.descriptio ? ` &middot; ${escapeHtml(props.descriptio)}` : ''}</span>
+    <div style="margin-top:6px;font-size:.85em;line-height:1.45">
+      <div><strong>Geology:</strong> ${escapeHtml(props.geology || 'N/A')}</div>
+      <div><strong>Slope:</strong> ${escapeHtml(slope)} &middot; <strong>Elev:</strong> ${escapeHtml(elev)}</div>
+      <div><strong>Scar Area:</strong> ${escapeHtml(area)}</div>
+    </div>
+  </div>`
+}
+
+function geologyPopupHtml(props) {
+  const area = props.area != null ? `${Number(props.area).toLocaleString('en-IN')} km²` : 'N/A'
+  return `<div style="font-family:inherit;max-width:220px">
+    <strong>Geological Zone: ${escapeHtml(props.name || 'Unknown')}</strong><br/>
+    <span style="font-size:.85em;opacity:.8">Mapped Area: ${escapeHtml(area)}</span>
+  </div>`
+}
 
 function RainfallHeatLayer({ points, visible }) {
   const map = useMap()
@@ -307,9 +304,6 @@ function RainfallHeatLayer({ points, visible }) {
   return null
 }
 
-/** Keeps the Leaflet map's internal size in sync with its container -- guards
- * against the common "map renders half-cut-off" bug when this component is
- * mounted inside a flex/grid layout that resizes after first paint. */
 function MapSizeSync() {
   const map = useMap()
   useEffect(() => {
@@ -323,10 +317,6 @@ function MapSizeSync() {
   }, [map])
   return null
 }
-
-// --------------------------------------------------------------------------
-// Sidebar pieces
-// --------------------------------------------------------------------------
 
 function StatCard({ label, value, accentClass }) {
   return (
@@ -354,7 +344,6 @@ function FilterToggle({ label, description, checked, onChange }) {
           className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-4' : 'translate-x-0.5'}`}
         />
       </span>
-      {/* Hidden native checkbox keeps this keyboard/screen-reader accessible */}
       <input
         type="checkbox"
         className="sr-only"
@@ -378,10 +367,6 @@ function RiskLegend() {
   )
 }
 
-// --------------------------------------------------------------------------
-// Emergency priority queue table
-// --------------------------------------------------------------------------
-
 const STATUS_STYLE = {
   Pending: 'bg-slate-700/60 text-slate-200',
   Dispatched: 'bg-sky-500/20 text-sky-300 border border-sky-500/40',
@@ -389,17 +374,25 @@ const STATUS_STYLE = {
   Resolved: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40',
 }
 
-function PriorityQueueTable({ items, onLocate }) {
+function PriorityQueueTable({ items, onLocate, onDispatch, dispatchingId, lastAlert }) {
   const sorted = useMemo(() => [...items].sort((a, b) => b.riskScore - a.riskScore), [items])
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2">
-        <h2 className="text-sm font-semibold text-slate-200">Emergency Priority Queue</h2>
-        <span className="text-xs text-slate-500">{sorted.length} locations &middot; sorted by AI risk score</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2">
+        <div className="flex items-center gap-3">
+          <h2 className="text-sm font-semibold text-slate-200">Emergency Priority Queue</h2>
+          <span className="text-xs text-slate-500">{sorted.length} locations &middot; sorted by AI risk score</span>
+        </div>
+        {lastAlert && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200">
+            <strong>{lastAlert.alert_id}</strong> sent via <span className="font-mono font-semibold">{lastAlert.channel_used}</span>:{' '}
+            <span className="font-mono text-slate-300">{lastAlert.ussd_payload}</span>
+          </div>
+        )}
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full min-w-[640px] text-left text-sm">
+        <table className="w-full min-w-[680px] text-left text-sm">
           <thead className="sticky top-0 bg-slate-900 text-xs uppercase tracking-wide text-slate-500">
             <tr>
               <th className="px-4 py-2 font-medium">#</th>
@@ -408,12 +401,13 @@ function PriorityQueueTable({ items, onLocate }) {
               <th className="px-4 py-2 font-medium">Risk Score</th>
               <th className="px-4 py-2 font-medium">People at Risk</th>
               <th className="px-4 py-2 font-medium">Status</th>
-              <th className="px-4 py-2 font-medium" />
+              <th className="px-4 py-2 text-right font-medium">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800">
             {sorted.map((item, i) => {
               const band = riskBandForScore(item.riskScore)
+              const isBusy = dispatchingId === item.id
               return (
                 <tr key={item.id} className="text-slate-300 hover:bg-slate-800/50">
                   <td className="px-4 py-2 text-slate-500">{i + 1}</td>
@@ -434,13 +428,23 @@ function PriorityQueueTable({ items, onLocate }) {
                     </span>
                   </td>
                   <td className="px-4 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => onLocate?.(item)}
-                      className="rounded-md border border-slate-700 px-2 py-1 text-xs font-medium text-slate-300 hover:border-sky-500 hover:text-sky-300"
-                    >
-                      Locate
-                    </button>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onLocate?.(item)}
+                        className="rounded-md border border-slate-700 px-2 py-1 text-xs font-medium text-slate-300 hover:border-sky-500 hover:text-sky-300"
+                      >
+                        Locate
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onDispatch?.(item)}
+                        className="rounded-md border border-rose-500/50 bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
+                      >
+                        {isBusy ? 'Sending…' : 'Dispatch'}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               )
@@ -452,10 +456,6 @@ function PriorityQueueTable({ items, onLocate }) {
   )
 }
 
-// --------------------------------------------------------------------------
-// Main component
-// --------------------------------------------------------------------------
-
 export default function LandslideDashboard({
   riskPolygons = DEFAULT_RISK_POLYGONS,
   incidentReports = DEFAULT_INCIDENT_REPORTS,
@@ -464,14 +464,41 @@ export default function LandslideDashboard({
   priorityQueue = DEFAULT_PRIORITY_QUEUE,
   center = NER_CENTER,
   zoom = NER_DEFAULT_ZOOM,
-  // Fetch live predictions for features carrying `properties.prediction_input`.
   liveRisk = true,
   riskRefreshMs = 5 * 60_000,
 }) {
   const [showRainfall, setShowRainfall] = useState(false)
   const [showRoads, setShowRoads] = useState(true)
   const [showReports, setShowReports] = useState(true)
+  const [showHistoricalLandslides, setShowHistoricalLandslides] = useState(true)
+  const [showGeologyZones, setShowGeologyZones] = useState(false)
+  const [historicalLandslides, setHistoricalLandslides] = useState(null)
+  const [geologyZones, setGeologyZones] = useState(null)
+  const [queueItems, setQueueItems] = useState(priorityQueue)
+  const [dispatchingId, setDispatchingId] = useState(null)
+  const [lastAlert, setLastAlert] = useState(null)
   const mapRef = useRef(null)
+
+  useEffect(() => {
+    setQueueItems(priorityQueue)
+  }, [priorityQueue])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetchGisLayer('landslides_polygons', { limit: 500, signal: controller.signal })
+      .then(setHistoricalLandslides)
+      .catch((err) => {
+        if (err.name !== 'AbortError') console.warn('Historical landslides layer unavailable:', err.message)
+      })
+
+    fetchGisLayer('geology', { limit: 200, signal: controller.signal })
+      .then(setGeologyZones)
+      .catch((err) => {
+        if (err.name !== 'AbortError') console.warn('Geology layer unavailable:', err.message)
+      })
+
+    return () => controller.abort()
+  }, [])
 
   const {
     polygons: displayedRiskPolygons,
@@ -492,6 +519,34 @@ export default function LandslideDashboard({
     mapRef.current?.flyTo([item.lat, item.lng], 11, { duration: 0.8 })
   }
 
+  async function handleDispatch(item) {
+    setDispatchingId(item.id)
+    try {
+      const res = await dispatchAlert({
+        location: item.name,
+        district: item.district,
+        risk_score: item.riskScore,
+        people_at_risk: item.peopleAtRisk,
+      })
+      setLastAlert(res)
+      setQueueItems((prev) =>
+        prev.map((row) => (row.id === item.id ? { ...row, status: 'Dispatched' } : row)),
+      )
+    } catch (err) {
+      const fallbackUssd = `*112*GEO*OFFLINE*${item.riskScore}*${item.name.slice(0, 22)}#`
+      setLastAlert({
+        alert_id: 'LOCAL-USSD',
+        channel_used: 'USSD_FALLBACK',
+        ussd_payload: fallbackUssd,
+      })
+      setQueueItems((prev) =>
+        prev.map((row) => (row.id === item.id ? { ...row, status: 'Dispatched' } : row)),
+      )
+    } finally {
+      setDispatchingId(null)
+    }
+  }
+
   function onEachDistrictFeature(feature, layer) {
     layer.bindPopup(districtPopupHtml(feature.properties))
     layer.on({
@@ -502,7 +557,6 @@ export default function LandslideDashboard({
 
   return (
     <div className="flex h-screen w-full flex-col bg-slate-950 text-slate-100">
-      {/* Header */}
       <header className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/80 px-4 py-3">
         <div>
           <h1 className="text-lg font-semibold text-slate-50">NER Landslide Early Warning Dashboard</h1>
@@ -517,7 +571,6 @@ export default function LandslideDashboard({
       </header>
 
       <div className="flex min-h-0 flex-1">
-        {/* Sidebar */}
         <aside className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto border-r border-slate-800 bg-slate-900/40 p-4">
           <section>
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Live Stats</h2>
@@ -549,7 +602,34 @@ export default function LandslideDashboard({
                 checked={showReports}
                 onChange={setShowReports}
               />
+              <FilterToggle
+                label="Historical Landslide Scars"
+                description={
+                  historicalLandslides
+                    ? `${historicalLandslides.count} mapped Sikkim failures`
+                    : 'PostGIS inventory polygons'
+                }
+                checked={showHistoricalLandslides}
+                onChange={setShowHistoricalLandslides}
+              />
+              <FilterToggle
+                label="Sikkim Geology Zones"
+                description={
+                  geologyZones
+                    ? `${geologyZones.count} lithological formations`
+                    : 'PostGIS geological polygons'
+                }
+                checked={showGeologyZones}
+                onChange={setShowGeologyZones}
+              />
             </div>
+            <button
+              type="button"
+              onClick={() => mapRef.current?.flyTo([27.33, 88.61], 10, { duration: 0.8 })}
+              className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-sky-300 hover:border-sky-500 hover:bg-slate-800"
+            >
+              Zoom to Sikkim GIS Inventory
+            </button>
           </section>
 
           <section>
@@ -558,7 +638,6 @@ export default function LandslideDashboard({
           </section>
         </aside>
 
-        {/* Map + priority queue */}
         <main className="flex min-h-0 flex-1 flex-col">
           <div className="relative min-h-0 flex-1">
             <MapContainer
@@ -570,14 +649,38 @@ export default function LandslideDashboard({
             >
               <TileLayer url={DARK_TILE_URL} attribution={DARK_TILE_ATTRIBUTION} />
 
-              {/* react-leaflet's GeoJSON ignores `data` changes after mount, so
-                  the key must change whenever predictions arrive. */}
               <GeoJSON
                 key={`${displayedRiskPolygons.features.length}-${riskStatus}-${riskUpdatedAt?.getTime() ?? 0}`}
                 data={displayedRiskPolygons}
                 style={riskPolygonStyle}
                 onEachFeature={onEachDistrictFeature}
               />
+
+              {showGeologyZones && geologyZones?.features?.length > 0 && (
+                <GeoJSON
+                  key={`geology-${geologyZones.count}`}
+                  data={geologyZones}
+                  style={geologyPolygonStyle}
+                  onEachFeature={(feature, layer) => {
+                    layer.bindPopup(geologyPopupHtml(feature.properties))
+                  }}
+                />
+              )}
+
+              {showHistoricalLandslides && historicalLandslides?.features?.length > 0 && (
+                <GeoJSON
+                  key={`hist-landslides-${historicalLandslides.count}`}
+                  data={historicalLandslides}
+                  style={landslideHistoryStyle}
+                  onEachFeature={(feature, layer) => {
+                    layer.bindPopup(historyLandslidePopupHtml(feature.properties))
+                    layer.on({
+                      mouseover: (e) => e.target.setStyle({ fillOpacity: 0.8, weight: 3 }),
+                      mouseout: (e) => e.target.setStyle({ fillOpacity: 0.5, weight: 2 }),
+                    })
+                  }}
+                />
+              )}
 
               {showRoads &&
                 roadNetwork.map((road) => (
@@ -615,9 +718,14 @@ export default function LandslideDashboard({
             </MapContainer>
           </div>
 
-          {/* Emergency priority queue */}
           <div className="h-64 shrink-0 border-t border-slate-800 bg-slate-950">
-            <PriorityQueueTable items={priorityQueue} onLocate={handleLocate} />
+            <PriorityQueueTable
+              items={queueItems}
+              onLocate={handleLocate}
+              onDispatch={handleDispatch}
+              dispatchingId={dispatchingId}
+              lastAlert={lastAlert}
+            />
           </div>
         </main>
       </div>

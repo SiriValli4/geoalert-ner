@@ -1,0 +1,40 @@
+{
+  "generated_at": "2026-12-05T16:54:37.032920+00:00",
+  "target_api": "http://127.0.0.1:8000/api/v1",
+  "risk_inference_stress": {
+    "total_requests": 40,
+    "concurrency": 8,
+    "succeeded": 40,
+    "failed": 0,
+    "throughput_rps": 2.29,
+    "latency_ms": {
+      "p50": 2300.06,
+      "p95": 5868.52,
+      "max": 6055.68,
+      "mean": 3285.21
+    }
+  },
+  "low_bandwidth_gis_compression": {
+    "landslides_polygons": {
+      "status_code": 200,
+      "uncompressed_kb": 136.13,
+      "gzip_wire_kb": 29.51,
+      "bandwidth_saved_pct": 78.3,
+      "roundtrip_ms": 474.76
+    },
+    "geology": {
+      "status_code": 200,
+      "uncompressed_kb": 75.59,
+      "gzip_wire_kb": 20.94,
+      "bandwidth_saved_pct": 72.3,
+      "roundtrip_ms": 106.45
+    }
+  },
+  "blackout_ussd_failover_stress": {
+    "burst_alerts": 25,
+    "ussd_failover_delivered": 25,
+    "failover_success_pct": 100.0,
+    "throughput_alerts_per_sec": 444.06,
+    "p95_dispatch_ms": 50.7
+  }
+}

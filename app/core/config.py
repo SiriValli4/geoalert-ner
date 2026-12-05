@@ -62,6 +62,21 @@ class Settings(BaseSettings):
     MEDIA_DIR: Path = Path("media")
     MEDIA_URL_PREFIX: str = "/media"
 
+    # --- GIS Data ----------------------------------------------------------
+    GIS_DIR: Path = Path("data/gis")
+    ELEVATION_RASTER_PATH: Path = Path(
+        "data/gis/susceptibility/Data for Landslide Susceptibility Mapping in the Sikkim Himalaya/"
+        "Data for Landslide Susceptibility Mapping in the Sikkim Himalaya/Resampled_data/Resampled_data/elevation_re.tif"
+    )
+    GEOLOGY_RASTER_PATH: Path = Path(
+        "data/gis/susceptibility/Data for Landslide Susceptibility Mapping in the Sikkim Himalaya/"
+        "Data for Landslide Susceptibility Mapping in the Sikkim Himalaya/Resampled_data/Resampled_data/geology_re.tif"
+    )
+    LULC_RASTER_PATH: Path = Path(
+        "data/gis/susceptibility/Data for Landslide Susceptibility Mapping in the Sikkim Himalaya/"
+        "Data for Landslide Susceptibility Mapping in the Sikkim Himalaya/Resampled_data/Resampled_data/lulc_re.tif"
+    )
+
     # --- Weather ingestion (OpenWeatherMap) -----------------------------------
     # Off by default. Enable it on exactly ONE process: every API replica with it
     # on would call OWM for every target (inserts are idempotent, quota is not).
@@ -121,7 +136,15 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must use the async driver: postgresql+asyncpg://...")
         return v
 
-    @field_validator("RISK_MODEL_PATH", "HAZARD_MODEL_PATH", "MEDIA_DIR")
+    @field_validator(
+        "RISK_MODEL_PATH",
+        "HAZARD_MODEL_PATH",
+        "MEDIA_DIR",
+        "GIS_DIR",
+        "ELEVATION_RASTER_PATH",
+        "GEOLOGY_RASTER_PATH",
+        "LULC_RASTER_PATH",
+    )
     @classmethod
     def _resolve_path(cls, v: Path) -> Path:
         return v if v.is_absolute() else PROJECT_ROOT / v

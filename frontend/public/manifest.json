@@ -1,0 +1,8 @@
+{
+  "short_name": "GeoAlert-NER",
+  "name": "GeoAlert-NER Landslide Early Warning System",
+  "start_url": ".",
+  "display": "standalone",
+  "theme_color": "#0f172a",
+  "background_color": "#020617"
+}
