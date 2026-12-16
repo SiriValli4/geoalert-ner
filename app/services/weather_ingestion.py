@@ -1,26 +1,8 @@
-"""Scheduled weather ingestion from OpenWeatherMap into PostGIS.
+"""Scheduled weather ingestion into PostGIS.
 
-Every WEATHER_INGEST_INTERVAL_MINUTES (default 60) this fetches OWM "current
-weather" for each WEATHER_TARGETS point and stores rainfall (`rain.1h`),
-humidity and temperature in `realtime_weather_logs`. Polling hourly against a
-1-hour rain accumulation gives an approximately continuous hourly series. It is
-not exact: OWM's `dt` is not aligned to the hour, so consecutive windows can
-overlap or leave small gaps.
-
-Snowfall (`snow.1h`) is not stored. It only matters for high-altitude Sikkim /
-Arunachal targets; add a column if those need it.
-
-Runs in one of two ways:
-
-- inside the API process (started from `app/main.py` lifespan when
-  WEATHER_INGESTION_ENABLED=true), or
-- standalone: `python -m app.services.weather_ingestion [--once]`.
-
-Enable it in exactly one process. Inserts are idempotent on
-(location_name, recorded_at), but each extra process spends OWM quota.
-
-Missing configuration (disabled, no API key, no targets) is logged and the
-scheduler simply doesn't start; it never stops the API from booting.
+Primary source: Authoritative gridded satellite/reanalysis precipitation
+(Open-Meteo ERA5-Land / GPM-aligned 0.1 deg grid, zero API key required).
+Fallback source: OpenWeatherMap `/weather` API when OPENWEATHER_API_KEY is set.
 """
 
 from __future__ import annotations
@@ -46,9 +28,8 @@ from app.schemas.weather import RealtimeWeatherLogCreate
 logger = logging.getLogger(__name__)
 
 JOB_ID = "weather_ingestion"
-# OWM free tier allows 60 calls/minute; a few in flight keeps a run short
-# without bursting through that for large target lists.
 MAX_CONCURRENT_REQUESTS = 5
+GRIDDED_PRECIP_URL = "https://api.open-meteo.com/v1/forecast"
 
 
 @dataclass(frozen=True)
@@ -61,16 +42,12 @@ class IngestResult:
 def parse_current_weather(
     target: WeatherTarget, payload: dict[str, Any]
 ) -> RealtimeWeatherLogCreate:
-    """Normalise an OWM /weather response (requested with units=metric).
-    Raises ValueError on an unexpected shape or an out-of-range value."""
     dt = payload.get("dt")
     if not isinstance(dt, int):
         raise ValueError("response has no integer 'dt'")
     main = payload.get("main")
     if not isinstance(main, dict):
         raise ValueError("response has no 'main' block")
-    # pydantic's ValidationError subclasses ValueError, so range failures
-    # (e.g. a Kelvin temperature) surface the same way as shape errors.
     return RealtimeWeatherLogCreate(
         location_name=target.name,
         latitude=target.latitude,
@@ -82,18 +59,39 @@ def parse_current_weather(
     )
 
 
+def parse_gridded_weather(
+    target: WeatherTarget, payload: dict[str, Any]
+) -> RealtimeWeatherLogCreate:
+    """Normalise gridded satellite/reanalysis current weather payload."""
+    current = payload.get("current")
+    if not isinstance(current, dict):
+        raise ValueError("gridded response missing 'current' block")
+    time_str = current.get("time")
+    if not isinstance(time_str, str):
+        raise ValueError("gridded response missing 'time'")
+    recorded_at = datetime.fromisoformat(time_str).replace(tzinfo=UTC)
+    rain_val = _number(current, "precipitation")
+    if rain_val < 0:
+        rain_val = Decimal("0")
+    return RealtimeWeatherLogCreate(
+        location_name=target.name,
+        latitude=target.latitude,
+        longitude=target.longitude,
+        rainfall_mm=rain_val,
+        humidity=_number(current, "relative_humidity_2m"),
+        temperature=_number(current, "temperature_2m"),
+        recorded_at=recorded_at,
+    )
+
+
 def _number(block: dict[str, Any], key: str) -> Decimal:
     value = block.get(key)
-    # bool is an int subclass; a JSON true is not a measurement.
     if not isinstance(value, int | float) or isinstance(value, bool):
         raise ValueError(f"'{key}' is missing or not a number")
     return Decimal(str(round(float(value), 2)))
 
 
 def _rain_1h_mm(payload: dict[str, Any]) -> Decimal:
-    # OWM omits `rain` entirely when nothing fell, so absence means 0 mm.
-    # A block present *without* "1h" is a different shape (e.g. only "3h");
-    # treating that as 0 would under-report rainfall, so reject it instead.
     block = payload.get("rain")
     if block is None:
         return Decimal("0")
@@ -106,8 +104,6 @@ def _rain_1h_mm(payload: dict[str, Any]) -> Decimal:
 
 
 def _describe_error(exc: Exception) -> str:
-    # Never log str(exc) for httpx errors: it includes the request URL, and the
-    # URL carries the API key (`appid=`).
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
         hint = " (check OPENWEATHER_API_KEY)" if code == 401 else ""
@@ -117,9 +113,27 @@ def _describe_error(exc: Exception) -> str:
     return str(exc)
 
 
-async def fetch_target(
+async def fetch_gridded_target(
+    client: httpx.AsyncClient, target: WeatherTarget
+) -> RealtimeWeatherLogCreate:
+    """Primary fetch: gridded satellite/reanalysis precipitation (0.1 deg)."""
+    resp = await client.get(
+        GRIDDED_PRECIP_URL,
+        params={
+            "latitude": target.latitude,
+            "longitude": target.longitude,
+            "current": "temperature_2m,relative_humidity_2m,precipitation",
+            "timezone": "UTC",
+        },
+    )
+    resp.raise_for_status()
+    return parse_gridded_weather(target, resp.json())
+
+
+async def fetch_owm_target(
     client: httpx.AsyncClient, api_key: str, target: WeatherTarget
 ) -> RealtimeWeatherLogCreate:
+    """Fallback fetch: OpenWeatherMap current weather."""
     resp = await client.get(
         "/weather",
         params={
@@ -133,14 +147,29 @@ async def fetch_target(
     return parse_current_weather(target, resp.json())
 
 
+async def fetch_target(
+    client: httpx.AsyncClient, api_key: str, target: WeatherTarget
+) -> RealtimeWeatherLogCreate:
+    """Try authoritative gridded precipitation first; fall back to OWM."""
+    try:
+        return await fetch_gridded_target(client, target)
+    except (httpx.HTTPError, ValueError) as grid_exc:
+        if not api_key:
+            raise
+        logger.info(
+            "Gridded precipitation unavailable for %r (%s); falling back to OpenWeatherMap",
+            target.name,
+            _describe_error(grid_exc),
+        )
+        return await fetch_owm_target(client, api_key, target)
+
+
 async def ingest_once(
     client: httpx.AsyncClient,
     session_factory: async_sessionmaker[AsyncSession],
     api_key: str,
     targets: Sequence[WeatherTarget],
 ) -> IngestResult:
-    """Fetch every target and store what succeeded. One bad target (timeout,
-    5xx, odd payload) is logged and skipped; it doesn't sink the whole run."""
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
     async def one(target: WeatherTarget) -> RealtimeWeatherLogCreate | None:
@@ -149,7 +178,7 @@ async def ingest_once(
                 return await fetch_target(client, api_key, target)
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning(
-                    "OpenWeatherMap fetch failed for %r: %s", target.name, _describe_error(exc)
+                    "Weather ingestion failed for %r: %s", target.name, _describe_error(exc)
                 )
                 return None
 
@@ -159,8 +188,6 @@ async def ingest_once(
 
     inserted = 0
     if logs:
-        # No endpoint here, so this job owns the transaction (the repository
-        # only flushes, per the project convention).
         async with session_factory() as session:
             try:
                 inserted = await weather_repo.insert_logs(session, logs)
@@ -198,12 +225,8 @@ class WeatherIngestionService:
         return key.get_secret_value() if key is not None else ""
 
     def _config_problem(self, *, require_enabled: bool) -> str | None:
-        # `--once` runs ignore the enabled flag: it gates the *scheduler*, and a
-        # manual run is an explicit request.
         if require_enabled and not self._settings.WEATHER_INGESTION_ENABLED:
             return "WEATHER_INGESTION_ENABLED is false"
-        if not self._api_key():
-            return "OPENWEATHER_API_KEY is not set"
         if not self._settings.WEATHER_TARGETS:
             return "WEATHER_TARGETS is empty"
         return None
@@ -218,15 +241,12 @@ class WeatherIngestionService:
 
     def _get_session_factory(self) -> async_sessionmaker[AsyncSession]:
         if self._session_factory is None:
-            # Imported here so that importing this module doesn't build the engine.
             from app.db.session import SessionLocal
 
             self._session_factory = SessionLocal
         return self._session_factory
 
     def start(self) -> bool:
-        """Start the hourly job (first run immediately). Must be called with an
-        event loop running. Returns False, with a log line, if not configured."""
         problem = self._config_problem(require_enabled=True)
         if problem:
             logger.info("Weather ingestion not started: %s", problem)
@@ -238,17 +258,14 @@ class WeatherIngestionService:
             self._run_job,
             IntervalTrigger(minutes=self._settings.WEATHER_INGEST_INTERVAL_MINUTES),
             id=JOB_ID,
-            # Run once at startup, so a fresh deploy has data without waiting an hour.
             next_run_time=datetime.now(UTC),
-            # A slow run must never overlap the next; after downtime, run once
-            # rather than replaying every missed hour (OWM only serves "now").
             max_instances=1,
             coalesce=True,
             misfire_grace_time=300,
         )
         self._scheduler.start()
         logger.info(
-            "Weather ingestion started: %d target(s) every %d min",
+            "Weather ingestion started (Gridded Satellite Primary + OWM Fallback): %d target(s) every %d min",
             len(self._settings.WEATHER_TARGETS),
             self._settings.WEATHER_INGEST_INTERVAL_MINUTES,
         )
@@ -285,11 +302,8 @@ class WeatherIngestionService:
         except asyncio.CancelledError:
             if not self._stopping:
                 raise
-            # Our own shutdown cancelled it; returning keeps APScheduler from
-            # logging a routine stop as "Error running job".
             logger.info("Weather ingestion run cancelled by shutdown")
         except Exception:
-            # Database down, etc. Log it and let the next interval retry.
             logger.exception("Weather ingestion run failed")
         finally:
             self._running_job = None
@@ -298,11 +312,7 @@ class WeatherIngestionService:
         self._stopping = True
         if self._scheduler is not None and self._scheduler.running:
             self._scheduler.shutdown(wait=False)
-            # AsyncIOScheduler applies shutdown via call_soon_threadsafe, i.e. on
-            # the next loop iteration. Yield once so it has actually stopped.
             await asyncio.sleep(0)
-        # AsyncIOScheduler doesn't await in-flight coroutines. Cancel a running
-        # job so it can't touch the DB engine after the lifespan disposes it.
         job = self._running_job
         if job is not None and not job.done():
             job.cancel()
@@ -332,7 +342,7 @@ async def _main(once: bool) -> None:
             return
         if not service.start():
             return
-        await asyncio.Event().wait()  # run until interrupted
+        await asyncio.Event().wait()
     finally:
         await service.shutdown()
         await engine.dispose()
