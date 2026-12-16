@@ -1,0 +1,110 @@
+[
+  {
+    "alert_id": "ALT-EDC8FF",
+    "location": "Rangpo - NH10 corridor",
+    "district": "East Sikkim",
+    "risk_score": 91,
+    "people_at_risk": 1200,
+    "language": "en",
+    "language_name": "English",
+    "recipient_phone": "+919121291149",
+    "channel_used": "USSD_FALLBACK",
+    "sms_payload": "GeoAlert-NER [ALT-EDC8FF]: LANDSLIDE ALERT (HIGH 91/100) at Rangpo - NH10 corridor, East Sikkim. Pop at risk: 1200. Evacuate & clear corridor immediately.",
+    "ussd_payload": "*112*GEO*EN*ALT-EDC8FF*HIGH:91*Rangpo - NH10 corridor,East Sikkim*POP:1200# EVACUATE/CLEAR CORRIDOR",
+    "attempts": [
+      {
+        "channel": "INTERNET_WEBHOOK",
+        "status": "SKIPPED (UNCONFIGURED)"
+      },
+      {
+        "channel": "SMS_GATEWAY",
+        "status": "TWILIO_HTTP_400"
+      },
+      {
+        "channel": "USSD_FALLBACK",
+        "status": "QUEUED_USSD_BROADCAST"
+      }
+    ],
+    "dispatched_at": "2026-12-15T15:26:19.325146+00:00"
+  },
+  {
+    "alert_id": "ALT-4DE885",
+    "location": "Rangpo - NH10 corridor",
+    "district": "East Sikkim",
+    "risk_score": 91,
+    "people_at_risk": 1200,
+    "language": "en",
+    "language_name": "English",
+    "recipient_phone": "+919121291149",
+    "channel_used": "USSD_FALLBACK",
+    "sms_payload": "GeoAlert-NER [ALT-4DE885]: LANDSLIDE ALERT (HIGH 91/100) at Rangpo - NH10 corridor, East Sikkim. Pop at risk: 1200. Evacuate & clear corridor immediately.",
+    "ussd_payload": "*112*GEO*EN*ALT-4DE885*HIGH:91*Rangpo - NH10 corridor,East Sikkim*POP:1200# EVACUATE/CLEAR CORRIDOR",
+    "attempts": [
+      {
+        "channel": "INTERNET_WEBHOOK",
+        "status": "SKIPPED (UNCONFIGURED)"
+      },
+      {
+        "channel": "SMS_GATEWAY",
+        "status": "TWILIO_HTTP_400"
+      },
+      {
+        "channel": "USSD_FALLBACK",
+        "status": "QUEUED_USSD_BROADCAST"
+      }
+    ],
+    "dispatched_at": "2026-12-15T12:25:56.544513+00:00",
+    "dispatched_by": "Tenzing Bhutia (District Disaster Officer)",
+    "dispatched_role": "DISTRICT_OFFICER"
+  },
+  {
+    "alert_id": "ALT-DB2900",
+    "location": "Rangpo - NH10 corridor",
+    "district": "East Sikkim",
+    "risk_score": 91,
+    "people_at_risk": 1200,
+    "recipient_phone": "+919121291149",
+    "channel_used": "USSD_FALLBACK",
+    "ussd_payload": "*112*GEO*ALT-DB2900*HIGH:91*Rangpo - NH10 corridor,East Sikkim*POP:1200# EVACUATE/CLEAR CORRIDOR",
+    "attempts": [
+      {
+        "channel": "INTERNET_WEBHOOK",
+        "status": "SKIPPED (UNCONFIGURED)"
+      },
+      {
+        "channel": "SMS_GATEWAY",
+        "status": "TWILIO_HTTP_400"
+      },
+      {
+        "channel": "USSD_FALLBACK",
+        "status": "QUEUED_USSD_BROADCAST"
+      }
+    ],
+    "dispatched_at": "2026-12-15T10:13:26.345090+00:00"
+  },
+  {
+    "alert_id": "ALT-AA7E6E",
+    "location": "Rangpo - NH10 corridor",
+    "district": "East Sikkim",
+    "risk_score": 91,
+    "people_at_risk": 1200,
+    "recipient_phone": "+919121291149",
+    "channel_used": "USSD_FALLBACK",
+    "ussd_payload": "*112*GEO*ALT-AA7E6E*HIGH:91*Rangpo - NH10 corridor,East Sikkim*POP:1200# EVACUATE/CLEAR CORRIDOR",
+    "attempts": [
+      {
+        "channel": "INTERNET_WEBHOOK",
+        "status": "SKIPPED (UNCONFIGURED)"
+      },
+      {
+        "channel": "SMS_GATEWAY",
+        "status": "TWILIO_HTTP_400"
+      },
+      {
+        "channel": "USSD_FALLBACK",
+        "status": "QUEUED_USSD_BROADCAST"
+      }
+    ],
+    "dispatched_at": "2026-12-10T10:03:45.980569+00:00"
+  }
+]

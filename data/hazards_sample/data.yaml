@@ -1,0 +1,8 @@
+path: C:\Users\siriv\Downloads\GeoAlert-NER\data\hazards_sample
+train: images/train
+val: images/val
+names:
+  0: road_crack
+  1: active_mudslide
+  2: blocked_road
+  3: normal
